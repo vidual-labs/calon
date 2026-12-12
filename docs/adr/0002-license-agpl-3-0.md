@@ -1,6 +1,6 @@
 # 2. License calon under the GNU AGPL-3.0-or-later
 
-- **Status:** Accepted
+- **Status:** Superseded by 0022
 - **Date:** 2026-08-15
 
 ## Context

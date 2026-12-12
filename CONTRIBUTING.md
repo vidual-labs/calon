@@ -99,5 +99,10 @@ Participation is governed by the [Contributor Covenant](CODE_OF_CONDUCT.md).
 
 ## Licensing of contributions
 
-calon is licensed under the [GNU AGPL-3.0-or-later](LICENSE). By submitting a
-contribution, you agree that it is licensed under the same terms. There is no CLA.
+calon is licensed under the [PolyForm Noncommercial License 1.0.0](LICENSE), and vidual
+labs offers commercial licenses separately. So that your contribution can ship in both, by
+submitting a contribution you confirm that you have the right to contribute it, and you
+grant vidual labs a perpetual, worldwide, non-exclusive, royalty-free, irrevocable license
+to use, copy, modify, distribute and sublicense it under any terms, including the
+noncommercial license and commercial licenses. You keep the copyright in your
+contribution. There is no separate agreement to sign.

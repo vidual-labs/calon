@@ -7,7 +7,7 @@ name = "calon"
 description = "A lean, self-hostable booking intake tool with generic calendar handoff."
 readme = "README.md"
 requires-python = ">=3.12"
-license = "AGPL-3.0-or-later"
+license = "PolyForm-Noncommercial-1.0.0"
 license-files = ["LICENSE"]
 authors = [{ name = "Vidual Labs" }]
 keywords = ["booking", "scheduling", "calendar", "ics", "icalendar", "self-hosted"]

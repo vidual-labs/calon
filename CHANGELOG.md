@@ -101,6 +101,11 @@ per user-visible change, describing the effect rather than the implementation.
 
 ### Changed
 
+- **calon is now licensed under the PolyForm Noncommercial License 1.0.0** instead of the
+  GNU AGPL-3.0-or-later. Noncommercial use stays free; running calon for a business needs a
+  commercial license from vidual (vidual.org). Versions up to and including 0.3.0 remain
+  available under the AGPL. Outside contributions now come with a short license grant, see
+  `CONTRIBUTING.md`.
 - **BREAKING:** the Docker container is now named `calon-calon-1` instead of `calon`
   (Compose's own naming, so several instances can coexist). `docker compose` commands are
   unaffected; update any script that calls `docker exec calon` or `docker logs calon`.
