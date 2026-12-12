@@ -12,7 +12,7 @@
 operator-defined scheduling rules, checks availability, and produces a generic calendar
 handoff that works with any major calendar.
 
-[![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](LICENSE)
+[![License: PolyForm Noncommercial](https://img.shields.io/badge/License-PolyForm_Noncommercial-blue.svg)](LICENSE)
 
 > **Status: `0.3.0`.** Phase 9 is complete — calon runs, exposes a public
 > booking form at `/book`, hands off accepted bookings to the requester's calendar (ICS +
@@ -324,17 +324,31 @@ narrow, and it is better to agree that a change fits before you write it.
 
 Security issues should follow [`SECURITY.md`](SECURITY.md) rather than the public tracker.
 
+## Ethical use
+
+calon is a booking tool for businesses. We ask, as a non-binding ethical request, that you
+do **not** use calon to take bookings for clients in:
+
+- **Weapons and armaments**
+- **Fossil-fuel energy** (extraction, refining, distribution, generation)
+- **Internal-combustion / fossil-fuel passenger vehicles** — electric vehicles, bicycles
+  and public transit are explicitly fine.
+
+This is a request from the maintainers, not a legal restriction and not part of the
+license terms. See the preamble in [`LICENSE`](LICENSE) for the full statement.
+
 ## License
 
-Copyright (C) 2026 Vidual Labs.
+Copyright (c) 2026 vidual labs, R. Kaufmann.
 
-calon is free software, licensed under the **GNU Affero General Public License, version 3
-or later** ([`LICENSE`](LICENSE)).
+calon is source available under the
+[PolyForm Noncommercial License 1.0.0](https://polyformproject.org/licenses/noncommercial/1.0.0)
+([`LICENSE`](LICENSE)). You may run, study, change and share it for any noncommercial
+purpose, including personal use, research, and use by charities, schools and public bodies.
 
-The AGPL is chosen deliberately because calon is a network service. Its section 13 extends
-copyleft to users who interact with the software **over a network**, so anyone who runs a
-modified calon as a hosted service must offer those users the modified source. Running
-calon unmodified for your own bookings triggers no obligation, and because calon is a
-standalone service with an HTTP boundary, integrating with it from separate proprietary
-software does not make that software a derivative work. The reasoning is recorded in
-[`docs/adr/0002-license-agpl-3-0.md`](docs/adr/0002-license-agpl-3-0.md).
+**Commercial use needs a license from vidual.** That includes running calon for a business,
+agency or client work. Get in touch at [vidual.org](https://vidual.org).
+
+Versions up to and including 0.3.0 were published under the GNU AGPL-3.0-or-later and
+remain available under those terms. The reasoning for the change is recorded in
+[`docs/adr/0022-license-polyform-noncommercial.md`](docs/adr/0022-license-polyform-noncommercial.md).

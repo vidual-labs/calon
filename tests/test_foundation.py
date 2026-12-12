@@ -41,16 +41,17 @@ def test_version_is_pep440_and_exported():
     assert re.fullmatch(r"\d+\.\d+\.\d+(\.dev\d+|[ab]\d+|rc\d+)?", calon.__version__)
 
 
-def test_license_is_agpl_and_unmodified():
-    """The FSF text must be shipped verbatim; it forbids altering the license document."""
+def test_license_is_polyform_noncommercial_with_required_notice():
+    """ADR 0022: the PolyForm text ships unmodified, after a Required Notice."""
     text = (REPO_ROOT / "LICENSE").read_text(encoding="utf-8")
-    assert "GNU AFFERO GENERAL PUBLIC LICENSE" in text
-    assert "Version 3, 19 November 2007" in text
-    # Section 13 is the whole reason this license was chosen.
-    assert "Remote Network Interaction" in text
+    assert "Required Notice: Copyright (c) 2026 vidual labs, R. Kaufmann" in text
+    assert "# PolyForm Noncommercial License 1.0.0" in text
+    assert "<https://polyformproject.org/licenses/noncommercial/1.0.0>" in text
+    # The license terms start after the notice; the preamble above them is not part of them.
+    assert text.index("Required Notice:") < text.index("# PolyForm Noncommercial License")
 
     pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert pyproject["project"]["license"] == "AGPL-3.0-or-later"
+    assert pyproject["project"]["license"] == "PolyForm-Noncommercial-1.0.0"
 
 
 def test_changelog_follows_keep_a_changelog():
