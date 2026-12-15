@@ -290,3 +290,33 @@ def test_missing_signature_header_returns_401(intake_client: TestClient) -> None
     r = intake_client.post("/api/v1/demo", content=body, headers=headers)
     assert r.status_code == 401, r.text
     assert r.json()["detail"] == "unauthorized request"
+
+
+def test_a_concurrent_retry_that_loses_the_insert_race_is_replayed_not_a_500(
+    intake_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two retries with one key can both pass the read-side replay check before either
+    writes; the loser then hits the unique (source, idempotency_key) index. It must get
+    the winner's stored outcome, not a 500 from querying a rolled-back session."""
+    from calon.api.v1 import intake as intake_module
+
+    body = json.dumps(_payload()).encode("utf-8")
+    headers = _headers(body, idempotency_key="key-race")
+    first = intake_client.post("/api/v1/demo", content=body, headers=headers)
+    assert first.status_code == 201, first.text
+
+    real_replay = intake_module._replay
+    calls = {"n": 0}
+
+    def replay_missing_on_first_look(*args: object, **kwargs: object) -> object:
+        # The first look happens "before the winner committed": it sees nothing.
+        calls["n"] += 1
+        return None if calls["n"] == 1 else real_replay(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(intake_module, "_replay", replay_missing_on_first_look)
+    second = intake_client.post("/api/v1/demo", content=body, headers=headers)
+
+    assert second.status_code == 200, second.text
+    assert second.headers.get("Idempotent-Replay") == "true"
+    assert second.json()["intent_id"] == first.json()["intent_id"]
+    assert calls["n"] == 2

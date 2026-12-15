@@ -172,7 +172,9 @@ organizer_email = ""
 # timestamp_window_seconds = 300
 #
 # # Per-form mapping: one table per OpenFlow formId. `start` is required; the
-# # rest are optional. `timezone` is the IANA zone the form's start/end answers are in.
+# # rest are optional. `timezone` is the IANA zone the form's start/end answers are in;
+# # leave it out to use the resource's own timezone.
+# # The source names `bookings`, `availability` and `native` are reserved.
 # [sources.openflow.fields."your-openflow-form-id"]
 # start = "fld_start_id"
 # end = "fld_end_id"

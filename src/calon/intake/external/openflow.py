@@ -120,9 +120,9 @@ class OpenFlowFieldMapping:
     email: str | None = None
     phone: str | None = None
     subject: str | None = None
-    #: IANA timezone for display; the intent's default, ``Europe/Berlin``, is applied
-    #: when this is ``None``. The form's own answers (``start``/``end``/``phone``)
-    #: are provider-specific and do not need to agree with it.
+    #: IANA timezone the form's naive answers are read in. When this is ``None`` the
+    #: adapter's ``default_timezone`` applies: the resource's own timezone, from the
+    #: operator config.
     timezone: str | None = None
 
 
@@ -188,8 +188,10 @@ class OpenFlowAdapter:
         resource_slug: str = "default",
         field_mappings: Mapping[str, OpenFlowFieldMapping] | None = None,
         timestamp_window_seconds: int = 300,
+        default_timezone: str = "Europe/Berlin",
     ) -> None:
         self.secret = secret
+        self.default_timezone = default_timezone
         self.resource_slug = resource_slug
         self._window_seconds = timestamp_window_seconds
         self._field_mappings: Mapping[str, OpenFlowFieldMapping] = dict(field_mappings or {})
@@ -230,7 +232,10 @@ class OpenFlowAdapter:
             request.raw_body,
             hashlib.sha256,
         ).hexdigest()
-        if not hmac.compare_digest(supplied_raw.strip().lower(), expected):
+        # Compared as bytes: ``compare_digest`` on ``str`` raises ``TypeError`` for any
+        # non-ASCII character, which would turn a garbage header into a 500, not a 401.
+        supplied = supplied_raw.strip().lower().encode("utf-8")
+        if not hmac.compare_digest(supplied, expected.encode("ascii")):
             raise IntakeAuthError("OpenFlow signature does not match the raw body")
 
         # The payload's own ``timestamp`` is a wall clock, not a signature, so the
@@ -320,7 +325,7 @@ class OpenFlowAdapter:
                 f"check [sources.openflow.fields.{form_id}].email"
             )
 
-        timezone = mapping.timezone or "Europe/Berlin"
+        timezone = mapping.timezone or self.default_timezone
 
         # ``BookingIntentIn`` takes aware ``datetime`` values, not strings. The
         # answers are the provider's own ISO-8601 strings in the zone the form

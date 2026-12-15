@@ -72,20 +72,20 @@ def test_post_book_accepts_and_shows_handoff(client: TestClient) -> None:
     assert res.status_code == 200
     body = res.text
     # Success banner with handoff links.
-    assert "Booked." in body
+    assert "You're booked" in body
     assert "Google Calendar" in body
-    assert "Download .ics" in body
     assert "Booking reference" in body
-    # The .ics URL is correct.
-    # Find the booking id from the response and verify the ICS link.
-    assert "/api/v1/bookings/" in body
+    # The .ics file is inlined for the requester: the /api/v1/.../calendar.ics route is
+    # operator-only, so linking to it would hand the requester a 401.
+    assert 'href="data:text/calendar;charset=utf-8,BEGIN%3AVCALENDAR' in body
+    assert "/calendar.ics" not in body
 
 
 def test_post_book_accepted_booking_visible_in_db(client: TestClient, database: Database) -> None:
     from calon.models import Booking
 
     res = client.post("/book", data=_valid_fields())
-    assert "Booked." in res.text
+    assert "You're booked" in res.text
 
     with database.read() as session:
         assert session.query(Booking).count() == 1
@@ -210,7 +210,7 @@ def test_form_booking_and_api_booking_are_equivalent(
 
     # Book via the form.
     res_form = client.post("/book", data=_valid_fields())
-    assert "Booked." in res_form.text
+    assert "You're booked" in res_form.text
 
     # Try another slot via the API (15:00 same day).
     res_api = client.post(
@@ -273,3 +273,72 @@ def test_a_rejected_request_comes_back_on_the_details_step(client: TestClient) -
 def test_a_validation_error_comes_back_on_the_details_step(client: TestClient) -> None:
     body = client.post("/book", data={"phone": "+49 123"}).text
     assert 'data-step="details"' in body
+
+
+# ---------------------------------------------------------------------------
+# Requester-facing fixes from the usability review
+# ---------------------------------------------------------------------------
+
+
+def test_the_inlined_ics_is_the_booking_itself(client: TestClient) -> None:
+    from urllib.parse import unquote
+
+    body = client.post("/book", data=_valid_fields()).text
+    start = body.index('href="data:text/calendar;charset=utf-8,') + len(
+        'href="data:text/calendar;charset=utf-8,'
+    )
+    ics = unquote(body[start : body.index('"', start)].replace("&amp;", "&"))
+    assert ics.startswith("BEGIN:VCALENDAR")
+    # 14:00 Europe/Berlin on 1 Sep 2026 is 12:00 UTC.
+    assert "DTSTART:20260901T120000Z" in ics
+    assert "Product demo" in ics
+
+
+def test_the_success_page_drops_the_post_from_history(client: TestClient) -> None:
+    """A reload must show the form again, not re-send the booking and reject it."""
+    body = client.post("/book", data=_valid_fields()).text
+    assert 'history.replaceState(null, "", "/book")' in body
+
+
+def test_a_mistyped_email_gets_a_plain_message_not_a_validation_dump(
+    client: TestClient,
+) -> None:
+    fields = _valid_fields() | {"email": "dana@example"}
+    res = client.post("/book", data=fields)
+    assert res.status_code == 422
+    assert "Please check your email address" in res.text
+    assert "pydantic" not in res.text
+    assert "validation error" not in res.text
+    assert 'id="email" name="email" aria-invalid="true"' in res.text
+
+
+def test_a_missing_field_is_marked_invalid(client: TestClient) -> None:
+    fields = _valid_fields() | {"subject": ""}
+    res = client.post("/book", data=fields)
+    assert 'id="subject" name="subject" aria-invalid="true"' in res.text
+    assert 'id="name" name="name" aria-invalid' not in res.text
+    assert 'role="alert"' in res.text
+
+
+def test_suggestions_are_buttons_that_book_that_time(client: TestClient) -> None:
+    res = client.post("/book", data=_sunday_fields())
+    assert 'name="suggested"' in res.text
+    value_at = res.text.index('name="suggested"')
+    value = res.text[value_at:].split('value="', 1)[1].split('"', 1)[0]
+    date, time = value.split("T")
+
+    booked = client.post("/book", data=_sunday_fields() | {"suggested": value})
+    assert "You're booked" in booked.text
+    assert date[8:10].lstrip("0") in booked.text and time in booked.text
+
+
+def test_a_malformed_suggestion_is_ignored(client: TestClient) -> None:
+    res = client.post("/book", data=_sunday_fields() | {"suggested": "tomorrow please"})
+    assert "This time cannot be booked." in res.text
+
+
+def test_the_rejection_reason_is_not_listed_twice(client: TestClient) -> None:
+    fields = _valid_fields() | {"date": "2026-09-06"}  # a Sunday, inside opening hours
+    body = client.post("/book", data=fields).text
+    banner = body[body.index("This time cannot be booked.") : body.index("</form>")]
+    assert banner.count("Sundays are not available for booking.") == 1

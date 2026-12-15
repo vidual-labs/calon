@@ -26,16 +26,18 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from collections.abc import Mapping
 from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any
-from urllib.parse import quote_plus, unquote_plus
+from urllib.parse import quote, quote_plus, unquote_plus
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response, status
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
+from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
@@ -49,10 +51,11 @@ from calon.api.deps import (
     get_authorised_operator,
 )
 from calon.api.v1 import _calendar_writeback
-from calon.calendarkit import build_deeplinks, event_for, event_uid, ics_filename
-from calon.calendars import CalendarProviderError
+from calon.calendarkit import build_deeplinks, build_ics, event_for, event_uid, ics_filename
+from calon.calendars import CalendarProviderError, CalendarProviderRegistry
 from calon.clock import utcnow
 from calon.config import OperatorConfig, Settings
+from calon.db import Database
 from calon.intake import native
 from calon.models import (
     AuditEvent,
@@ -140,14 +143,20 @@ def _book_ctx(
     errors: list[str] | None = None,
     decision: Mapping[str, object] | None = None,
     success: Mapping[str, object] | None = None,
+    invalid: set[str] | None = None,
 ) -> dict[str, object]:
-    """Assemble the template context for book.html."""
+    """Assemble the template context for book.html.
+
+    ``invalid`` names the form fields an error message is about, so the template can
+    mark them ``aria-invalid`` and tie them to the message.
+    """
     return {
         **_form_context(request),
         "form": form,
         "errors": errors or [],
         "decision": decision,
         "success": success,
+        "invalid": invalid or set(),
     }
 
 
@@ -193,6 +202,58 @@ def _build_handoff_for_form(
     )
 
 
+def _ics_data_uri(
+    booking: Booking, intent: BookingIntent, settings: Settings, now: datetime
+) -> str:
+    """The booking's ``.ics`` file inlined as a ``data:`` URI for the success page.
+
+    The ``/api/v1/bookings/{id}/calendar.ics`` route is operator-only (ADR 0010) — the
+    file carries the requester's name and subject — so a requester following it would
+    get a 401. The success page already shows them those details, so it hands them the
+    very same bytes directly instead: no new route and no change to who may read what.
+    """
+    event = event_for(booking, intent, instance_host=settings.instance_host)
+    return "data:text/calendar;charset=utf-8," + quote(build_ics(event, now=now))
+
+
+#: The booking form's fields, in the order the requester fills them in.
+_FORM_FIELDS = ("name", "email", "phone", "date", "time", "subject", "notes")
+
+#: A suggested alternative the requester clicked: ``YYYY-MM-DDTHH:MM`` in the resource zone.
+_SUGGESTED_SLOT = re.compile(r"^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})$")
+
+#: What to tell the requester when the canonical schema refuses one of their answers,
+#: keyed by the refused field's name (the last part of Pydantic's error location).
+_FIELD_MESSAGES: dict[str, str] = {
+    "email": "Please check your email address. It needs a domain, like name@example.com.",
+    "name": "Please check your name.",
+    "phone": "Please check your phone number.",
+    "subject": "Please check the subject.",
+    "notes": "The notes are too long. Please shorten them.",
+}
+
+
+def _friendly_errors(exc: ValidationError) -> tuple[list[str], set[str]]:
+    """Turn a schema validation failure into sentences a requester can act on.
+
+    The raw Pydantic text names internal models and links to its own docs; it must never
+    reach a public page.
+    """
+    messages: list[str] = []
+    fields: set[str] = set()
+    for error in exc.errors():
+        loc = error.get("loc", ())
+        field = str(loc[-1]) if loc else ""
+        message = _FIELD_MESSAGES.get(
+            field, "Some of the details could not be accepted. Please check them."
+        )
+        if message not in messages:
+            messages.append(message)
+        if field in _FIELD_MESSAGES:
+            fields.add(field)
+    return messages, fields
+
+
 @router.get("/book", name="book_form", response_class=HTMLResponse)
 def book_form_get(request: Request) -> HTMLResponse:
     """Render the public booking form. No login required."""
@@ -215,38 +276,64 @@ async def book_form_post(
     Builds a ``BookingIntentIn``, calls ``submit_intent`` exactly as the API does
     (``source="native"``), and renders the result in place — success with handoff
     links on acceptance, or the form re-displayed with the rejection reasons and
-    all user-entered values preserved. Also mirrors the API route's post-commit
-    calendar write-back (ADR 0009): a resource with a connected provider gets its
-    free/busy checked and the accepted booking written back exactly as it would
-    through ``POST /api/v1/bookings`` — the form is not a second, divergent path.
+    all user-entered values preserved. Also mirrors the API route's calendar
+    handling (ADR 0009): a resource with a connected provider gets its free/busy
+    checked and the accepted booking written back exactly as it would through
+    ``POST /api/v1/bookings`` — the form is not a second, divergent path.
+
+    Only reading the form body is async; the rest is blocking work (SQLite, and maybe
+    a calendar provider over the network), so it runs in the threadpool rather than
+    stalling the event loop for every other request.
     """
     form = await request.form()
     form_data: dict[str, str] = {}
-    errors: list[str] = []
-
-    for field_name in ("name", "email", "phone", "date", "time", "subject", "notes"):
+    for field_name in _FORM_FIELDS:
         value = form.get(field_name, "")
         form_data[field_name] = value.strip() if isinstance(value, str) else ""
 
-    # --- validate required fields at the form layer ---
-    if not form_data["name"]:
-        errors.append("Your name is required.")
-    if not form_data["email"]:
-        errors.append("An email address is required.")
-    if not form_data["date"]:
-        errors.append("A date is required.")
-    if not form_data["time"]:
-        errors.append("A time is required.")
-    if not form_data["subject"]:
-        errors.append("A subject is required.")
+    # A suggested alternative from a rejection, clicked as its own submit button.
+    suggested = form.get("suggested", "")
+    match = _SUGGESTED_SLOT.match(suggested) if isinstance(suggested, str) else None
+    if match is not None:
+        form_data["date"], form_data["time"] = match.group(1), match.group(2)
 
-    if errors:
+    return await run_in_threadpool(
+        _book_form_submit, request, form_data, database, settings, calendar_registry
+    )
+
+
+def _book_form_submit(
+    request: Request,
+    form_data: dict[str, str],
+    database: Database,
+    settings: Settings,
+    calendar_registry: CalendarProviderRegistry,
+) -> HTMLResponse:
+    """The blocking part of ``POST /book``: validate, submit, render."""
+
+    def invalid_form(errors: list[str], fields: set[str]) -> HTMLResponse:
         return templates.TemplateResponse(
             request=request,
             name="book.html",
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            context=_book_ctx(request, form=form_data, errors=errors),
+            context=_book_ctx(request, form=form_data, errors=errors, invalid=fields),
         )
+
+    # --- validate required fields at the form layer ---
+    errors: list[str] = []
+    missing: set[str] = set()
+    for field_name, message in (
+        ("name", "Your name is required."),
+        ("email", "An email address is required."),
+        ("date", "A date is required."),
+        ("time", "A time is required."),
+        ("subject", "A subject is required."),
+    ):
+        if not form_data[field_name]:
+            errors.append(message)
+            missing.add(field_name)
+    if errors:
+        return invalid_form(errors, missing)
 
     # --- build an aware datetime in the resource's timezone ---
     resource_tz = request.app.state.config.resource.timezone
@@ -256,12 +343,8 @@ async def book_form_post(
         time_part = form_data["time"]  # "10:00"
         local_dt = datetime.fromisoformat(f"{date_part}T{time_part}").replace(tzinfo=zone)
     except ValueError:
-        errors.append("The date or time you entered could not be understood.")
-        return templates.TemplateResponse(
-            request=request,
-            name="book.html",
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            context=_book_ctx(request, form=form_data, errors=errors),
+        return invalid_form(
+            ["The date or time you entered could not be understood."], {"date", "time"}
         )
 
     # --- build the canonical intent ---
@@ -278,20 +361,19 @@ async def book_form_post(
             subject=form_data["subject"],
             notes=form_data["notes"] or None,
         )
-    except Exception as exc:
-        errors.append(f"The request could not be processed: {exc}")
-        return templates.TemplateResponse(
-            request=request,
-            name="book.html",
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            context=_book_ctx(request, form=form_data, errors=errors),
-        )
+    except ValidationError as exc:
+        return invalid_form(*_friendly_errors(exc))
 
     # --- submit through the single downstream path ---
     now = utcnow()
     raw_payload = intent_in.model_dump(mode="json")
 
     try:
+        # Asked before the write lock is taken (ADR 0009): a slow provider must not
+        # make every other booking wait on SQLite's lock.
+        free_busy = booking_service.fetch_free_busy(
+            database, intent_in, now=now, calendar_registry=calendar_registry
+        )
         with database.write() as session:
             submission = booking_service.submit_intent(
                 session,
@@ -300,7 +382,7 @@ async def book_form_post(
                 now=now,
                 raw_payload=raw_payload,
                 instance_host=settings.instance_host,
-                calendar_registry=calendar_registry,
+                free_busy=free_busy,
             )
             success_ctx = None
             intent_row = None
@@ -314,20 +396,17 @@ async def book_form_post(
                             "%a %d %b %Y %H:%M"
                         ),
                         "end": submission.booking.end_utc.astimezone(zone).strftime("%H:%M"),
+                        "start_utc": submission.booking.start_utc.isoformat(),
+                        "end_utc": submission.booking.end_utc.isoformat(),
                         "timezone": resource_tz,
                         "booking_id": submission.booking.id,
                         "handoff": handoff,
+                        "ics_data": _ics_data_uri(booking_row, intent_row, settings, now),
                     }
     except booking_service.InstantOutOfRangeError as exc:
         # The raise left the write block, so the transaction rolled back: like any other
         # malformed input, the request never becomes an intent.
-        errors.append(str(exc))
-        return templates.TemplateResponse(
-            request=request,
-            name="book.html",
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            context=_book_ctx(request, form=form_data, errors=errors),
-        )
+        return invalid_form([str(exc)], {"date", "time"})
 
     # Post-commit write-back (ADR 0009), outside the transaction: the provider is a
     # network hop and a failing provider must not hold the DB lock or roll the
@@ -345,21 +424,24 @@ async def book_form_post(
     if submission.accepted:
         context = _book_ctx(request, success=success_ctx)
     else:
-        # Build a lightweight decision dict for the template (mirrors DecisionOut).
-        violation_msgs = [{"message": v.message} for v in submission.decision.violations]
-        sug_items = submission.decision.suggestions
+        # Build a lightweight decision dict for the template (mirrors DecisionOut). A
+        # violation that only repeats the headline reason is not listed a second time.
+        reason = submission.decision.reason
+        violation_msgs = [
+            {"message": v.message} for v in submission.decision.violations if v.message != reason
+        ]
         suggestions = [
             {
                 "start": s.start.astimezone(ZoneInfo(s.timezone)),
                 "end": s.end.astimezone(ZoneInfo(s.timezone)),
                 "timezone": s.timezone,
             }
-            for s in sug_items
+            for s in submission.decision.suggestions
         ]
         decision = {
             "outcome": "rejected",
             "code": submission.decision.code.value,
-            "reason": submission.decision.reason,
+            "reason": reason,
             "violations": violation_msgs,
             "suggestions": suggestions,
         }

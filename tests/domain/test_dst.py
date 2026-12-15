@@ -177,3 +177,32 @@ def test_a_wall_clock_time_skipped_by_spring_forward_is_never_offered():
         slot.end.astimezone(UTC) - slot.start.astimezone(UTC) == policy.default_duration
         for slot in found
     )
+
+
+def test_the_business_hours_close_is_an_instant_on_a_fall_back_day():
+    """A 00:00-02:30 window on the fall-back day closes at the *first* 02:30 (00:30 UTC).
+
+    02:00-02:30 happens twice that night. The second pass (01:00-01:30 UTC) is after the
+    close as an instant, so it is outside the window — the same answer the slot search
+    gives. Comparing wall clocks instead would accept it, because 02:30 == 02:30.
+    """
+    policy = make_policy(
+        allowed_weekdays=frozenset(range(7)),
+        window_start=time(0, 0),
+        window_end=time(2, 30),
+        min_notice_min=0,
+        buffer_after_min=0,
+    )
+    now = datetime(2026, 10, 24, 12, 0, tzinfo=UTC)
+
+    first_pass = make_request(
+        datetime(2026, 10, 25, 0, 0, tzinfo=UTC), datetime(2026, 10, 25, 0, 30, tzinfo=UTC)
+    )
+    second_pass = make_request(
+        datetime(2026, 10, 25, 1, 0, tzinfo=UTC), datetime(2026, 10, 25, 1, 30, tzinfo=UTC)
+    )
+
+    assert decide_on(first_pass, policy, now).accepted
+    late = decide_on(second_pass, policy, now)
+    assert not late.accepted
+    assert late.code is DecisionCode.OUTSIDE_BUSINESS_HOURS

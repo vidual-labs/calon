@@ -1,9 +1,7 @@
 # Architecture
 
-> Status: partially built. Everything below exists as of phase 2 except the calendar
-> handoff (`calendarkit/`, phase 3), the booking form (`web/`, phase 4), and the external
-> intake framework (`intake/` beyond the native adapter, phase 5). See the
-> [roadmap](../README.md#roadmap).
+> Status: implemented. Every part described below ships as of `0.3.0`; the
+> [roadmap](roadmap.md) records which phase built what.
 
 ## The shape of the system
 
@@ -58,6 +56,33 @@ untouched.
 
 ## Request lifecycle
 
+The flow end to end:
+
+```
+  intake (native form | HTTP API | external source)
+        │
+        ▼
+  source adapter ──────────► normalizes to ──────────► canonical BookingIntent
+                                                              │
+                                                              ▼
+                                                    ordered rule chain
+                                          (notice · advance · weekday · hours ·
+                                           blackout · daily limit · conflict)
+                                                              │
+                                                              ▼
+                                                    Decision (accept | reject
+                                                     + reason + suggestions)
+                                                              │
+                                              ┌───────────────┴───────────────┐
+                                              ▼                               ▼
+                                     CalendarHandoff                     audit event
+                                (ICS file + Google / Outlook            (append-only)
+                                          deeplinks)
+```
+
+The rule chain is pure and source-agnostic: a request from the native form and a request
+from an external system travel the exact same path. Step by step:
+
 1. A request arrives — native form, native API, or an external source's webhook.
 2. The relevant adapter verifies it (external sources: HMAC-SHA256 over the raw body) and
    translates it into a canonical `BookingIntentIn`. A request that is malformed — a naive
@@ -78,19 +103,19 @@ untouched.
 
 | Concern | Choice | Reason |
 | --- | --- | --- |
-| Language | Python 3.12 | `zoneinfo` in the stdlib; timezone handling is the hard part here |
+| Language | Python 3.13 (requires ≥ 3.12) | `zoneinfo` in the stdlib; timezone handling is the hard part here |
 | Framework | FastAPI | Pydantic-native, so the API contract is generated from the schemas rather than written twice |
 | Storage | SQLite (WAL) | A booking tool for one operator handles bookings per day, not per second. One file, no daemon, trivial backup |
 | ORM | SQLAlchemy 2.0 (typed) | Keeps the SQLite → Postgres door open at near-zero cost |
 | Migrations | Alembic | Schema changes should be reviewable from the first one |
-| Templates | Jinja2 | Server-rendered forms, no build step, no `node_modules` to audit |
+| Templates | Jinja2 | Server-rendered forms, no build step, no `node_modules` to audit; the one script, on `/book`, is vanilla JS |
 | ICS | `icalendar` | RFC 5545 line folding and escaping are fiddly and easy to get subtly wrong |
 | Timezones | `zoneinfo` + `tzdata` | The `tzdata` package guarantees the database exists inside slim containers |
 | Deeplinks | stdlib `urllib.parse` | About 30 lines; no dependency justified |
 | Tests | pytest, httpx `ASGITransport`, `time-machine` | Real in-process API tests; frozen time for scheduling logic |
 | Lint/format | ruff | One tool instead of black + isort + flake8 |
 | Types | mypy, strict over `domain/` | Strict where the logic lives, pragmatic at the edges |
-| Packaging | uv, Docker Compose | Reproducible installs; one command to self-host |
+| Packaging | uv, Docker, Docker Compose | Reproducible installs; one command to self-host |
 
 ## Deliberately rejected
 
@@ -145,4 +170,5 @@ them at lint time.
 - [Calendar handoff](calendar-handoff.md) — ICS and deeplink output
 - [External intake](external-intake.md) — the source adapter contract
 - [Self-hosting](self-hosting.md) — deployment
+- [Roadmap](roadmap.md) — what was built in which phase, and what may come next
 - [Decision records](adr/) — why things are the way they are

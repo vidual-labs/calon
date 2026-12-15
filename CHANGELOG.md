@@ -101,6 +101,18 @@ per user-visible change, describing the effect rather than the implementation.
 
 ### Changed
 
+- **The booking page is easier to use on a phone and with a screen reader.** Tapping a day
+  scrolls to its times, fields stack and no longer make iOS zoom in, error messages are
+  announced and tied to the field they are about, and the suggested alternatives after a
+  rejection are buttons that book that time straight away. The page no longer promises a
+  calendar invite by email; it tells the requester to add the booking to their calendar,
+  and the button reads *Book this slot*.
+- An OpenFlow form mapping without its own `timezone` now reads the form's answers in the
+  resource's timezone instead of always in Europe/Berlin. If your resource is not in
+  Europe/Berlin and you relied on the old behaviour, set `timezone` in the mapping.
+- A source named `bookings`, `availability`, or `native` under `[sources.*]` is now refused
+  at startup. Such a source could never receive requests, because calon's own routes and
+  native intake already use those names.
 - **calon is now licensed under the PolyForm Noncommercial License 1.0.0** instead of the
   GNU AGPL-3.0-or-later. Noncommercial use stays free; running calon for a business needs a
   commercial license from vidual (vidual.org). Versions up to and including 0.3.0 remain
@@ -133,9 +145,32 @@ per user-visible change, describing the effect rather than the implementation.
   same. Already-connected resources are unaffected; this only applies the next
   time you save the form. `config/calon.toml`'s own `calendar_id` is unchanged
   and still defaults to `primary`.
+- Documentation: the README is shorter, with an index of all docs; the release history
+  now lives in `docs/roadmap.md` and the API request examples in `docs/domain-model.md`.
 
 ### Fixed
 
+- The booking page's *.ics* button gave the requester an "operator login required" error.
+  It now downloads the calendar file directly from the confirmation page.
+- Reloading the booking confirmation page sent the booking again and told the requester
+  their own slot was taken. A reload now shows an empty form.
+- A mistyped email address on the booking page showed a raw technical error. It now says
+  what to fix.
+- A rejection no longer lists the same reason twice.
+- Two retries of an external request with the same idempotency key, arriving at the same
+  moment, could answer the second with a server error. The second now gets the stored
+  outcome of the first, as any replay does.
+- A slow Google or Microsoft 365 calendar could make every other booking and cancellation
+  on the instance fail with "database is locked". calon now asks the calendar before it
+  locks the database, and no longer blocks other requests while it waits.
+- A connected calendar that answered with data calon could not read failed the booking
+  with a server error. The booking is now judged on calon's own data, as for any other
+  calendar failure.
+- An OpenFlow request with a non-ASCII signature header caused a server error instead of
+  being refused as unauthorised.
+- On the night the clocks go back, a booking window that closes inside the repeated hour
+  accepted bookings in the second pass of that hour, after the window had closed. The
+  rules and the suggested times now agree.
 - On the night the clocks go back, a resource whose booking window covers 02:00-03:00
   was offered slots that ran an hour too long (a 60-minute slot from 02:00 summer time
   ended at 03:00 winter time, two real hours later), and booking one through a suggestion

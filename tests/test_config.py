@@ -183,6 +183,9 @@ def test_a_partial_blackout_is_read_as_local_wall_clock_time(tmp_path: Path) -> 
         ('[[blackout]]\ndate = "2026-12-24"\nstart = "2026-12-24T09:00:00"\n', "either"),
         ('[[blackout]]\nreason = "nothing else"\n', "either"),
         ('[[blackout]]\nstart = "2026-12-31T18:00:00"\nend = "2026-12-31T09:00:00"\n', "end"),
+        # POST /api/v1/bookings is calon's own route, and "native" is the form's source.
+        ('[sources.bookings]\nsecret = "s3cret-value"\n', "reserved name"),
+        ('[sources.native]\nsecret = "s3cret-value"\n', "reserved name"),
     ],
 )
 def test_a_configuration_that_cannot_be_trusted_refuses_to_load(

@@ -24,14 +24,12 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import replace
-from datetime import datetime
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Request, Response
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
-from starlette.datastructures import MutableHeaders
 
 from calon.api.deps import CalendarRegistryDep, DatabaseDep, SettingsDep, get_source_registry
 from calon.calendars import CalendarProviderRegistry
@@ -40,7 +38,7 @@ from calon.db import Database
 from calon.intake.external import IntakeRequest, SourceRegistry
 from calon.intake.signature import IntakeAuthError, IntakeParseError, resolve_idempotency_key
 from calon.models import Booking, BookingIntent
-from calon.schemas import BookingIntentIn, BookingOut, BookingResponse, DecisionOut
+from calon.schemas import BookingOut, BookingResponse, DecisionOut
 from calon.services import booking_service, intake_read
 
 from . import _calendar_writeback
@@ -72,11 +70,37 @@ async def intake(
     them. The instant is read **once** and handed to both the signature check and the
     rule evaluation, which is what keeps the replay-window decision and the scheduling
     decision consistent for a request that sits inside the window.
+
+    Everything after the body read is blocking work — SQLite, and possibly a calendar
+    provider over the network — so it runs in the threadpool rather than on the event
+    loop, where it would stall every other request the process is serving.
     """
     body = await request.body()
     headers = {k.lower(): v for k, v in request.headers.items()}
+    return await run_in_threadpool(
+        _handle,
+        IntakeRequest(source_slug=source_slug, raw_body=body, headers=headers),
+        response=response,
+        registry=registry,
+        database=database,
+        calendar_registry=calendar_registry,
+        instance_host=settings.instance_host,
+    )
+
+
+def _handle(
+    intent_request: IntakeRequest,
+    *,
+    response: Response,
+    registry: SourceRegistry,
+    database: Database,
+    calendar_registry: CalendarProviderRegistry,
+    instance_host: str,
+) -> Any:
+    source_slug = intent_request.source_slug
+    headers = intent_request.headers
+    body = intent_request.raw_body
     now = utcnow()
-    intent_request = IntakeRequest(source_slug=source_slug, raw_body=body, headers=headers)
 
     adapter = registry.get(source_slug)
     if adapter is None:
@@ -102,112 +126,54 @@ async def intake(
 
     # --- idempotent replay ----------------------------------------------------
     key = resolve_idempotency_key(headers.get("idempotency-key"), intent.source_ref)
-    stored: BookingIntent | None = None
     if key is not None:
-        with database.read() as session:
-            stored = _find_stored_outcome(session, source=source_slug, idempotency_key=key)
-    if stored is not None:
-        log.info("intake.replayed source=%s key=%s intent_id=%s", source_slug, key, stored.id)
-        response.headers["Idempotent-Replay"] = "true"
-        return _stored_outcome_response(stored, database)
+        replay = _replay(database, source=source_slug, idempotency_key=key, response=response)
+        if replay is not None:
+            return replay
 
     # --- fresh evaluation -----------------------------------------------------
-    raw_payload = _decode_json(body)
     try:
-        result = _evaluate_with_write(
-            database,
-            intent=intent,
-            source=source_slug,
-            now=now,
-            raw_payload=raw_payload,
-            idempotency_key=key,
-            response_headers=response.headers,
-            source_slug=source_slug,
-            calendar_registry=calendar_registry,
-            instance_host=settings.instance_host,
+        # Asked before the write lock is taken (ADR 0009): a slow provider must not make
+        # every other booking wait on SQLite's lock.
+        free_busy = booking_service.fetch_free_busy(
+            database, intent, now=now, calendar_registry=calendar_registry
         )
+        with database.write() as session:
+            submission = booking_service.submit_intent(
+                session,
+                intent,
+                source=source_slug,
+                now=now,
+                raw_payload=_decode_json(body),
+                idempotency_key=key,
+                instance_host=instance_host,
+                free_busy=free_busy,
+            )
     except booking_service.InstantOutOfRangeError as exc:
         # A parse-level problem in all but name: the payload mapped onto an intent whose
         # instants cannot be judged. Same 400 as any other unusable payload.
         log.warning("intake.rejected_parse source=%s detail=%s", source_slug, exc)
         return JSONResponse({"detail": str(exc)}, status_code=400)
-    # _evaluate_with_write returns either a Submission (fresh) or a BookingResponse
-    # (race-path replay). Distinguish by type.
-    if isinstance(result, booking_service.Submission):
-        return _fresh_response(result, intent.timezone)
-    return result
-
-
-# --------------------------------------------------------------------------------------
-# Write path
-# --------------------------------------------------------------------------------------
-
-
-def _evaluate_with_write(
-    database: Database,
-    *,
-    intent: BookingIntentIn,
-    source: str,
-    now: datetime,
-    raw_payload: dict[str, Any] | None,
-    idempotency_key: str | None,
-    response_headers: MutableHeaders,
-    source_slug: str,
-    calendar_registry: CalendarProviderRegistry,
-    instance_host: str,
-) -> booking_service.Submission | BookingResponse:
-    """Run the evaluation path inside the write transaction.
-
-    Returns either a :class:`booking_service.Submission` (fresh evaluation) or a
-    :class:`BookingResponse` (integrity-race replay). The caller checks the type
-    and assembles the final response accordingly.
-
-    On acceptance, after the write transaction commits, the post-commit calendar
-    write-back runs (ADR 0009). A provider failure is audited as
-    ``booking.calendar_sync_failed`` and the response is unchanged — the write-back
-    never fails the acceptance (the booking is already committed).
-
-    On an :class:`IntegrityError` (concurrent request with the same idempotency
-    key committed first) the winner's row is re-read from the *same* session and
-    the replay header is set before returning.
-    """
-    submission: booking_service.Submission | None = None
-    with database.write() as session:
-        try:
-            submission = booking_service.submit_intent(
-                session,
-                intent=intent,
-                source=source,
-                now=now,
-                raw_payload=raw_payload,
-                idempotency_key=idempotency_key,
-                instance_host=instance_host,
-                calendar_registry=calendar_registry,
-            )
-        except IntegrityError:
-            stored = _find_stored_outcome(
-                session, source=source_slug, idempotency_key=idempotency_key or ""
-            )
-            if stored is None:
-                # The winner's row has been committed, but the current session's snapshot
-                # has not advanced yet - re-raise so the caller sees a 500 and can
-                # retry. The next attempt's read transaction will find the row.
-                raise
-            response_headers["Idempotent-Replay"] = "true"
-            # Build the replay response directly so the caller's final response is
-            # the same shape it would get from a normal replay hit.
-            return _assembled_replay_response(session, stored)
+    except IntegrityError:
+        # A concurrent retry with the same key committed first: both requests passed the
+        # replay check above before either had written. The write block has rolled back
+        # by now, so the winner's row is read from a fresh session and its stored outcome
+        # returned, exactly as a normal replay would.
+        replay = (
+            _replay(database, source=source_slug, idempotency_key=key, response=response)
+            if key is not None
+            else None
+        )
+        if replay is None:
+            raise
+        return replay
 
     # Post-commit calendar write-back (ADR 0009). Runs *after* the write session has
-    # closed so an unreachable provider never holds the DB lock. Skipped entirely when
-    # the submission has no accepted booking (rejected outcomes, race-path replays).
-    if submission is not None and submission.booking is not None:
+    # closed so an unreachable provider never holds the DB lock. A provider failure is
+    # audited as ``booking.calendar_sync_failed`` and the response is unchanged.
+    if submission.booking is not None:
         with database.read() as session:
-            intent_row = (
-                session.get(BookingIntent, submission.intent_id)
-                if submission.intent_id is not None
-                else None
-            )
+            intent_row = session.get(BookingIntent, submission.intent_id)
         if intent_row is not None:
             synced = _calendar_writeback.perform_write_back(
                 database,
@@ -222,33 +188,54 @@ def _evaluate_with_write(
                     decision=submission.decision.with_calendar_synced(synced),
                 )
 
-    return submission
+    return _fresh_response(submission, intent.timezone)
 
 
-def _assembled_replay_response(session: Session, stored: BookingIntent) -> BookingResponse:
-    """Build a :class:`BookingResponse` from a stored row (race-path replay)."""
-    if stored.decision_json is None:
-        raise RuntimeError("stored intent has no serialized decision; re-send with a fresh key")
-    booking_row: Booking | None = (
-        session.query(Booking).filter_by(intent_id=stored.id).first()
-        if stored.status == "accepted"
-        else None
-    )
-    booking: BookingOut | None = None
-    if booking_row is not None:
-        booking = BookingOut.of(
-            id=booking_row.id,
-            start_utc=booking_row.start_utc,
-            end_utc=booking_row.end_utc,
-            status=booking_row.status,
-            timezone=stored.requester_timezone,
+def _replay(
+    database: Database, *, source: str, idempotency_key: str, response: Response
+) -> BookingResponse | None:
+    """The stored outcome for this (source, key) pair, marked as a replay; ``None`` if new.
+
+    The structured decision was serialized to ``decision_json`` at evaluation time
+    (``booking_service._record_outcome``), and the replay returns exactly that value —
+    including suggestions — without re-deriving it. A retry cannot turn yesterday's
+    rejection into today's acceptance.
+    """
+    with database.read() as session:
+        stored = intake_read.load_intent_by_source_idempotency(
+            session, source=source, idempotency_key=idempotency_key
         )
-    return BookingResponse(
-        intent_id=stored.id,
-        status=stored.status,
-        decision=DecisionOut.model_validate(stored.decision_json),
-        booking=booking,
-    )
+        if stored is None:
+            return None
+        log.info(
+            "intake.replayed source=%s key=%s intent_id=%s", source, idempotency_key, stored.id
+        )
+        if stored.decision_json is None:
+            raise RuntimeError(
+                "stored intent has no serialized decision; re-send the request with a "
+                "fresh idempotency key, or apply migration 0002"
+            )
+        booking_row: Booking | None = (
+            session.query(Booking).filter_by(intent_id=stored.id).first()
+            if stored.status == "accepted"
+            else None
+        )
+        booking: BookingOut | None = None
+        if booking_row is not None:
+            booking = BookingOut.of(
+                id=booking_row.id,
+                start_utc=booking_row.start_utc,
+                end_utc=booking_row.end_utc,
+                status=booking_row.status,
+                timezone=stored.requester_timezone,
+            )
+        response.headers["Idempotent-Replay"] = "true"
+        return BookingResponse(
+            intent_id=stored.id,
+            status=stored.status,
+            decision=DecisionOut.model_validate(stored.decision_json),
+            booking=booking,
+        )
 
 
 # --------------------------------------------------------------------------------------
@@ -276,53 +263,9 @@ def _fresh_response(submission: booking_service.Submission, timezone: str) -> JS
     return JSONResponse(body.model_dump(mode="json"), status_code=201)
 
 
-def _stored_outcome_response(intent_row: BookingIntent, database: Database) -> BookingResponse:
-    """Assemble the ``Idempotent-Replay`` response from the stored intent row.
-
-    The structured decision was serialized to ``decision_json`` at evaluation time
-    (``booking_service._record_outcome``), and the replay returns exactly that
-    value — including suggestions — without re-deriving it.
-    """
-    with database.read() as session:
-        if intent_row.decision_json is None:
-            raise RuntimeError(
-                "stored intent has no serialized decision; re-send the request with a "
-                "fresh idempotency key, or apply migration 0002"
-            )
-        booking_row: Booking | None = (
-            session.query(Booking).filter_by(intent_id=intent_row.id).first()
-            if intent_row.status == "accepted"
-            else None
-        )
-        booking: BookingOut | None = None
-        if booking_row is not None:
-            booking = BookingOut.of(
-                id=booking_row.id,
-                start_utc=booking_row.start_utc,
-                end_utc=booking_row.end_utc,
-                status=booking_row.status,
-                timezone=intent_row.requester_timezone,
-            )
-        return BookingResponse(
-            intent_id=intent_row.id,
-            status=intent_row.status,
-            decision=DecisionOut.model_validate(intent_row.decision_json),
-            booking=booking,
-        )
-
-
 # --------------------------------------------------------------------------------------
-# Reads / decodes
+# Decodes
 # --------------------------------------------------------------------------------------
-
-
-def _find_stored_outcome(
-    session: Session, *, source: str, idempotency_key: str
-) -> BookingIntent | None:
-    """The recorded intent for this (source, key) pair, if one exists."""
-    return intake_read.load_intent_by_source_idempotency(
-        session, source=source, idempotency_key=idempotency_key
-    )
 
 
 def _decode_json(body: bytes) -> dict[str, Any] | None:

@@ -218,9 +218,11 @@ def _check_business_hours(
     so a booking that runs past midnight fails instead of wrapping around into the morning.
     """
     local_start = policy.local(start_utc)
-    local_end = policy.local(end_utc)
     opens, closes = policy.window_bounds(local_start.date())
-    if local_start < opens or local_end > closes:
+    # Compared in UTC on purpose: two datetimes sharing a tzinfo compare by wall clock in
+    # Python, which on a DST fall-back day lets 01:00 (second pass) sit "before" a 01:30
+    # close that is in fact earlier.
+    if start_utc < to_utc(opens) or end_utc > to_utc(closes):
         return Violation(
             DecisionCode.OUTSIDE_BUSINESS_HOURS,
             f"Bookings run between {policy.window_start:%H:%M} and "

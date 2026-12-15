@@ -219,8 +219,9 @@ class CalendarProviderRegistry:
     ) -> tuple[FreeBusySpan, ...]:
         """Provider-reported busy spans for one resource, degrading to empty on failure.
 
-        The single place that learns a provider is broken. A :class:`CalendarProviderError`
-        out of :meth:`CalendarProvider.free_busy` is logged (never with a token in the
+        The single place that learns a provider is broken. Any exception out of
+        :meth:`CalendarProvider.free_busy` — a :class:`CalendarProviderError`, or a parse
+        error on a malformed answer — is logged (never with a token in the
         message — providers ensure that) and turned into an empty tuple, so the decision
         falls back to calon's own data (ADR 0009, CLAUDE.md §2). Resources with no
         configured provider also return an empty tuple: nothing to ask.
@@ -230,7 +231,11 @@ class CalendarProviderRegistry:
             return ()
         try:
             return provider.free_busy(resource_slug, window_start_utc, window_end_utc)
-        except CalendarProviderError as exc:
+        except Exception as exc:
+            # Not only CalendarProviderError: a provider answering 200 with a body it
+            # cannot parse (bad JSON, a zero-length or oddly formatted busy span) raises
+            # whatever its parser raises. The booking must still be judged on calon's own
+            # data (CLAUDE.md §2), so every failure here degrades the same way.
             logger.warning(
                 "calendar provider %r for %r failed; degrading to calon-only availability",
                 provider.name,

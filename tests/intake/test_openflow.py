@@ -696,3 +696,43 @@ __all__ = [
     "TestParseFixture",
     "TestShimVerify",
 ]
+
+
+# --------------------------------------------------------------------------
+# Review fixes: default timezone, non-ASCII signature
+# --------------------------------------------------------------------------
+
+
+def _mapping_without_timezone() -> dict[str, OpenFlowFieldMapping]:
+    return {
+        FORM_ID: OpenFlowFieldMapping(
+            start=FIELD_IDS["start"],
+            end=FIELD_IDS["end"],
+            name=FIELD_IDS["name"],
+            email=FIELD_IDS["email"],
+            phone=FIELD_IDS["phone"],
+        )
+    }
+
+
+def test_a_form_without_a_timezone_is_read_in_the_resources_zone() -> None:
+    """A New York instance must not read a naive OpenFlow answer as Berlin time."""
+    adapter = _adapter(
+        field_mappings=_mapping_without_timezone(), default_timezone="America/New_York"
+    )
+    intent = adapter.parse(_signed_shim_request(start="2026-09-02T10:00:00"))
+
+    assert intent.timezone == "America/New_York"
+    assert intent.start == datetime(2026, 9, 2, 10, 0, tzinfo=ZoneInfo("America/New_York"))
+
+
+def test_a_non_ascii_signature_header_is_a_401_not_a_crash() -> None:
+    adapter = _adapter()
+    body = json.dumps(_form_payload(FORM_ID)).encode("utf-8")
+    request = IntakeRequest(
+        source_slug="openflow",
+        raw_body=body,
+        headers={"Content-Type": "application/json", OPENFLOW_SIGNATURE_HEADER: "ä" * 64},
+    )
+    with pytest.raises(IntakeAuthError):
+        adapter.verify(request, now=SIM_NOW)

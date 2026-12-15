@@ -188,6 +188,31 @@ window asked about.
 no expiry, no identifier. Availability is advisory (ADR 0007); a caller that treats a query
 as a reservation will still lose the race, correctly, at submit time.
 
+### Examples
+
+A booking request is answered with a decision either way. `201` means a booking exists;
+`200` with `"outcome": "rejected"` means the request was judged and refused, with every
+rule it broke and up to three alternatives in the requester's own timezone:
+
+```bash
+curl -X POST localhost:8000/api/v1/bookings -H 'content-type: application/json' -d '{
+  "resource_slug": "default",
+  "start": "2026-09-02T10:00:00+02:00",
+  "timezone": "Europe/Berlin",
+  "requester": {"name": "Ada Lovelace", "email": "ada@example.com"},
+  "subject": "Initial consultation"
+}'
+```
+
+Availability answers a window of up to 31 days:
+
+```bash
+curl -G localhost:8000/api/v1/availability \
+  --data-urlencode resource_slug=default \
+  --data-urlencode from=2026-09-02T09:00:00+02:00 \
+  --data-urlencode to=2026-09-02T17:00:00+02:00
+```
+
 ## Tables
 
 ### `resource`
