@@ -41,8 +41,7 @@ the defaults `config/calon.example.toml` documents — it is fully usable with n
 configured. The database file and its schema are created on first start.
 
 The generated API reference is at `/docs` (disable with `CALON_DOCS_ENABLED=false` in
-production). The operator panel is at `/login`; the public booking form at `/book`
-arrives in phase 4.
+production). The operator panel is at `/login`; the public booking form is at `/book`.
 
 ## Several instances on one host
 

@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="966" height="84" viewBox="0 0 966 84" role="img" aria-labelledby="title desc">
+  <title id="title">How calon handles a booking request</title>
+  <desc id="desc">A request flows through six steps: intake (native form, HTTP API, or external source), canonical intent, the ordered rule chain, the accept or reject decision, the calendar handoff (ICS file plus deeplinks), and the append-only audit log.</desc>
+  <style>
+    .t { font: 600 14px -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif; fill: #1f2328; text-anchor: middle; }
+    .s { font: 400 12px -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif; fill: #59636e; text-anchor: middle; }
+    .lit { opacity: 0; }
+    .dot { animation: pulse 8.70s linear infinite; }
+    @keyframes pulse {0.00% { transform: translateX(11.0px); } 9.77% { transform: translateX(135.0px); } 15.52% { transform: translateX(175.0px); } 25.29% { transform: translateX(299.0px); } 31.03% { transform: translateX(339.0px); } 40.80% { transform: translateX(463.0px); } 46.55% { transform: translateX(503.0px); } 56.32% { transform: translateX(627.0px); } 62.07% { transform: translateX(667.0px); } 71.84% { transform: translateX(791.0px); } 77.59% { transform: translateX(831.0px); } 87.36% { transform: translateX(955.0px); } 100.00% { transform: translateX(950.0px); } }
+    @keyframes lit0 {0.00% { opacity: 1; } 9.77% { opacity: 1; } 12.53% { opacity: 0; } 98.62% { opacity: 0; } 100.00% { opacity: 1; } }
+    .l0 { animation: lit0 8.70s linear infinite; }
+    @keyframes lit1 {0.00% { opacity: 0; } 14.14% { opacity: 0; } 15.52% { opacity: 1; } 25.29% { opacity: 1; } 28.05% { opacity: 0; } 100.00% { opacity: 0; } }
+    .l1 { animation: lit1 8.70s linear infinite; }
+    @keyframes lit2 {0.00% { opacity: 0; } 29.66% { opacity: 0; } 31.03% { opacity: 1; } 40.80% { opacity: 1; } 43.56% { opacity: 0; } 100.00% { opacity: 0; } }
+    .l2 { animation: lit2 8.70s linear infinite; }
+    @keyframes lit3 {0.00% { opacity: 0; } 45.17% { opacity: 0; } 46.55% { opacity: 1; } 56.32% { opacity: 1; } 59.08% { opacity: 0; } 100.00% { opacity: 0; } }
+    .l3 { animation: lit3 8.70s linear infinite; }
+    @keyframes lit4 {0.00% { opacity: 0; } 60.69% { opacity: 0; } 62.07% { opacity: 1; } 71.84% { opacity: 1; } 74.60% { opacity: 0; } 100.00% { opacity: 0; } }
+    .l4 { animation: lit4 8.70s linear infinite; }
+    @keyframes lit5 {0.00% { opacity: 0; } 76.21% { opacity: 0; } 77.59% { opacity: 1; } 94.31% { opacity: 1; } 97.07% { opacity: 0; } 100.00% { opacity: 0; } }
+    .l5 { animation: lit5 8.70s linear infinite; }
+    @media (prefers-reduced-motion: reduce) {
+      .dot, .lit { animation: none; }
+      .dot { opacity: 0; }
+    }
+  </style>
+  <g fill="none" stroke="#afb8c1" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M146 42.0H163M158 37.5l4.5 4.5-4.5 4.5" />
+    <path d="M310 42.0H327M322 37.5l4.5 4.5-4.5 4.5" />
+    <path d="M474 42.0H491M486 37.5l4.5 4.5-4.5 4.5" />
+    <path d="M638 42.0H655M650 37.5l4.5 4.5-4.5 4.5" />
+    <path d="M802 42.0H819M814 37.5l4.5 4.5-4.5 4.5" />
+  </g>
+  <circle class="dot" cx="0" cy="42.0" r="4.5" fill="#1a6dd4"/>
+    <g>
+      <rect x="6" y="8" width="134" height="68" rx="10" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.25"/>
+      <rect class="lit l0" x="6" y="8" width="134" height="68" rx="10" fill="#eaf2fc" stroke="#1a6dd4" stroke-width="1.75"/>
+      <text x="73.0" y="38" class="t">intake</text>
+      <text x="73.0" y="57" class="s">form · API · source</text>
+    </g>
+    <g>
+      <rect x="170" y="8" width="134" height="68" rx="10" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.25"/>
+      <rect class="lit l1" x="170" y="8" width="134" height="68" rx="10" fill="#eaf2fc" stroke="#1a6dd4" stroke-width="1.75"/>
+      <text x="237.0" y="38" class="t">canonical intent</text>
+      <text x="237.0" y="57" class="s">one BookingIntent</text>
+    </g>
+    <g>
+      <rect x="334" y="8" width="134" height="68" rx="10" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.25"/>
+      <rect class="lit l2" x="334" y="8" width="134" height="68" rx="10" fill="#eaf2fc" stroke="#1a6dd4" stroke-width="1.75"/>
+      <text x="401.0" y="38" class="t">rules</text>
+      <text x="401.0" y="57" class="s">ordered rule chain</text>
+    </g>
+    <g>
+      <rect x="498" y="8" width="134" height="68" rx="10" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.25"/>
+      <rect class="lit l3" x="498" y="8" width="134" height="68" rx="10" fill="#eaf2fc" stroke="#1a6dd4" stroke-width="1.75"/>
+      <text x="565.0" y="38" class="t">decision</text>
+      <text x="565.0" y="57" class="s">accept · reject</text>
+    </g>
+    <g>
+      <rect x="662" y="8" width="134" height="68" rx="10" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.25"/>
+      <rect class="lit l4" x="662" y="8" width="134" height="68" rx="10" fill="#eaf2fc" stroke="#1a6dd4" stroke-width="1.75"/>
+      <text x="729.0" y="38" class="t">calendar handoff</text>
+      <text x="729.0" y="57" class="s">ICS + deeplinks</text>
+    </g>
+    <g>
+      <rect x="826" y="8" width="134" height="68" rx="10" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.25"/>
+      <rect class="lit l5" x="826" y="8" width="134" height="68" rx="10" fill="#eaf2fc" stroke="#1a6dd4" stroke-width="1.75"/>
+      <text x="893.0" y="38" class="t">audit</text>
+      <text x="893.0" y="57" class="s">append-only log</text>
+    </g>
+</svg>
