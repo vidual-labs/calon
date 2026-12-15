@@ -79,6 +79,15 @@ def submit_booking(
     intent, raw_payload = native.adapt(payload)
     now = utcnow()
 
+    # The provider is asked before the write lock is taken (ADR 0009): a slow calendar
+    # must not make every other booking wait on SQLite's lock.
+    try:
+        free_busy = booking_service.fetch_free_busy(
+            database, intent, now=now, calendar_registry=calendar_registry
+        )
+    except booking_service.InstantOutOfRangeError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
+
     with database.write() as session:
         try:
             submission = booking_service.submit_intent(
@@ -88,7 +97,7 @@ def submit_booking(
                 now=now,
                 raw_payload=raw_payload,
                 instance_host=settings.instance_host,
-                calendar_registry=calendar_registry,
+                free_busy=free_busy,
             )
         except booking_service.InstantOutOfRangeError as exc:
             # Malformed rather than unbookable, like a start without an offset: 422, and

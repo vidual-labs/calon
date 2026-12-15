@@ -124,6 +124,7 @@ def create_app(settings: Settings | None = None, config: OperatorConfig | None =
         registry = SourceRegistry.from_config(
             intake_external,
             source_configs=resolved_config.sources,
+            default_timezone=resolved_config.resource.timezone,
         )
         app.state.source_registry = registry
         logger.info(

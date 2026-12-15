@@ -177,6 +177,7 @@ class SourceRegistry:
         package: ModuleType,
         *,
         source_configs: dict[str, OperatorSourceConfig],
+        default_timezone: str | None = None,
     ) -> SourceRegistry:
         """Build a registry from an importable adapter package (ADR 0005, rule 3).
 
@@ -233,7 +234,7 @@ class SourceRegistry:
                 # the concrete adapter here so the config (secret + field map) is the
                 # single source of truth. A boot that cannot build it fails loudly now,
                 # not per-request.
-                adapters[slug] = _openflow_adapter_for(module, cfg)
+                adapters[slug] = _openflow_adapter_for(module, cfg, default_timezone)
             else:
                 adapters[slug] = _adapter_for(module, slug)
         return cls(adapters)
@@ -272,7 +273,9 @@ def _adapter_for(module: ModuleType, slug: str) -> HmacSourceAdapter | SourceAda
     return adapter
 
 
-def _openflow_adapter_for(module: ModuleType, cfg: OperatorSourceConfig) -> SourceAdapter:
+def _openflow_adapter_for(
+    module: ModuleType, cfg: OperatorSourceConfig, default_timezone: str | None = None
+) -> SourceAdapter:
     """Build the OpenFlow adapter from the operator config (ADR 0005, rule 3).
 
     Unlike :func:`_adapter_for`, which reads a pre-built object out of the module, this
@@ -281,6 +284,10 @@ def _openflow_adapter_for(module: ModuleType, cfg: OperatorSourceConfig) -> Sour
     adapter is built here from ``cfg`` (secret + ``fields``). A missing ``fields`` table
     for an enabled OpenFlow source is a boot error: the signature scheme alone cannot
     translate OpenFlow form fields into a booking intent.
+
+    ``default_timezone`` is the resource's timezone: a form mapping without its own
+    ``timezone`` reads the form's wall-clock answers in it, so an instance outside
+    Europe/Berlin does not book every OpenFlow request at the wrong hour.
     """
     if getattr(module, "OpenFlowAdapter", None) is None:
         raise RuntimeError(
@@ -298,6 +305,7 @@ def _openflow_adapter_for(module: ModuleType, cfg: OperatorSourceConfig) -> Sour
         field_mappings=field_mappings,
         resource_slug=cfg.resource_slug,
         timestamp_window_seconds=cfg.timestamp_window_seconds,
+        **({"default_timezone": default_timezone} if default_timezone else {}),
     )
     if getattr(adapter, "slug", None) != "openflow":
         raise RuntimeError(

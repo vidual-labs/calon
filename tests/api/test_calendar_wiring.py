@@ -288,7 +288,7 @@ def test_an_accepted_form_booking_is_written_back_to_the_provider(client: TestCl
     response = client.post("/book", data=_form_fields(date="2026-09-02", time="10:00"))
 
     assert response.status_code == 200
-    assert "Booked." in response.text
+    assert "You're booked" in response.text
     assert len(provider.events("default")) == 1
 
 
@@ -329,3 +329,96 @@ def test_standalone_availability_is_unchanged_by_the_wiring(
     assert response.status_code == 200
     # A working-day window still lists slots on the grid, calendar-independent.
     assert response.json()["slots"]
+
+
+# --------------------------------------------------------------------------------------
+# The provider is never asked while calon holds its write lock, and never breaks a booking
+# --------------------------------------------------------------------------------------
+
+
+class _LockProbingCalendar(FakeCalendar):
+    """Takes calon's write lock itself while answering free/busy.
+
+    If the caller were already inside ``Database.write()`` (``BEGIN IMMEDIATE``), this
+    would wait out SQLite's busy timeout and fail. Succeeding proves the provider is asked
+    with no write lock held, so a slow provider cannot stall every other booking.
+    """
+
+    def __init__(self, database: Database) -> None:
+        super().__init__()
+        self._database = database
+        self.lock_was_free: bool | None = None
+
+    def free_busy(self, resource_slug, window_start_utc, window_end_utc):
+        import sqlite3
+
+        # A raw DBAPI connection, so SQLAlchemy's own BEGIN does not get there first.
+        connection = self._database.engine.raw_connection()
+        try:
+            cursor = connection.cursor()
+            cursor.execute("PRAGMA busy_timeout=50")
+            try:
+                cursor.execute("BEGIN IMMEDIATE")
+                cursor.execute("ROLLBACK")
+                self.lock_was_free = True
+            except sqlite3.OperationalError:
+                self.lock_was_free = False
+            cursor.execute("PRAGMA busy_timeout=5000")
+        finally:
+            connection.close()
+        return super().free_busy(resource_slug, window_start_utc, window_end_utc)
+
+
+def test_the_provider_is_asked_before_the_write_lock_is_taken(
+    client: TestClient, database: Database
+) -> None:
+    provider = _LockProbingCalendar(database)
+    _install_provider(client, provider)
+
+    response = client.post(
+        "/api/v1/bookings", json=booking_payload(start=TOMORROW_10_00, end=TOMORROW_10_30)
+    )
+
+    assert response.status_code == 201, response.text
+    assert provider.lock_was_free is True
+
+
+def test_the_booking_form_asks_the_provider_before_the_write_lock_too(
+    client: TestClient, database: Database
+) -> None:
+    provider = _LockProbingCalendar(database)
+    _install_provider(client, provider)
+
+    response = client.post(
+        "/book",
+        data={
+            "name": "Alice Example",
+            "email": "alice@example.com",
+            "date": "2026-09-02",
+            "time": "14:00",
+            "subject": "Lock probe",
+        },
+    )
+
+    assert "You're booked" in response.text
+    assert provider.lock_was_free is True
+
+
+class _GarbledCalendar(FakeCalendar):
+    """A provider that answers, but with something its parser cannot read."""
+
+    def free_busy(self, resource_slug, window_start_utc, window_end_utc):
+        raise ValueError("end must be after start")
+
+
+def test_a_provider_answer_that_cannot_be_parsed_degrades_instead_of_failing(
+    client: TestClient,
+) -> None:
+    _install_provider(client, _GarbledCalendar())
+
+    response = client.post(
+        "/api/v1/bookings", json=booking_payload(start=TOMORROW_10_00, end=TOMORROW_10_30)
+    )
+
+    # Standalone first (CLAUDE.md §2): calon's own rules still decide.
+    assert response.status_code == 201, response.text

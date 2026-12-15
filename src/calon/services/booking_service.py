@@ -26,8 +26,9 @@ from sqlalchemy.orm import Session
 
 from calon.calendarkit import event_uid
 from calon.calendars import CalendarProviderRegistry, FreeBusySpan
+from calon.db import Database
 from calon.domain import AvailabilityPolicy, Decision, decide, to_utc
-from calon.domain.rules import BookingRequest
+from calon.domain.rules import BookingRequest, resolve_end
 from calon.ids import new_id
 from calon.intake.native import NATIVE_SOURCE
 from calon.models import Booking, BookingIntent, ResourceRow
@@ -40,6 +41,7 @@ __all__ = [
     "InstantOutOfRangeError",
     "Submission",
     "cancel_booking",
+    "fetch_free_busy",
     "submit_intent",
 ]
 
@@ -182,7 +184,7 @@ def submit_intent(
     raw_payload: dict[str, Any] | None = None,
     idempotency_key: str | None = None,
     instance_host: str = "localhost",
-    calendar_registry: CalendarProviderRegistry | None = None,
+    free_busy: tuple[FreeBusySpan, ...] = (),
 ) -> Submission:
     """Record a booking request, judge it, and write the outcome.
 
@@ -194,13 +196,13 @@ def submit_intent(
     acceptance (ADR 0004). The route passes it through from ``Settings`` so a re-issue of
     the same booking request produces a calendar event with a stable, predictable identity.
 
-    ``calendar_registry`` (ADR 0009), when the resource has an enabled calendar provider,
-    narrows the judge to times the provider does not report as busy. The provider call is
-    made *inside* :func:`_free_busy`, which is called from ``judge()`` below, so both the
-    initial decision and the post-conflict re-judge see the same provider truth in the same
-    write transaction. With no registered provider — the default for every instance that
-    has not configured ``[calendars.*]`` — the decision is computed exactly as before
-    (CLAUDE.md §2).
+    ``free_busy`` (ADR 0009) are the busy spans a connected calendar provider reported,
+    fetched beforehand with :func:`fetch_free_busy`. They narrow the judge to times the
+    provider does not report as busy. The provider is asked *before* the write transaction
+    opens, never inside it: it is a network hop, and a slow provider must not hold the
+    SQLite write lock that every other booking is waiting on. With no provider — the
+    default for every instance that has not configured ``[calendars.*]`` — the tuple is
+    empty and the decision is computed exactly as before (CLAUDE.md §2).
 
     ``idempotency_key`` (ADR 0005) is the external-intake replay key. It is stored on the
     intent row so a concurrent request with the same key and the same source resolves to
@@ -223,16 +225,8 @@ def submit_intent(
     resource = repository.to_domain_resource(known_row)
     policy = repository.load_policy(session, known_row.id)
 
-    try:
-        requested_start = to_utc(intent.start)
-        requested_end = (
-            to_utc(intent.end)
-            if intent.end is not None
-            else requested_start + policy.default_duration
-        )
-        window = _search_window(policy, now=now, start=requested_start, end=requested_end)
-    except OverflowError as exc:
-        raise InstantOutOfRangeError from exc
+    request = _domain_request(intent)
+    requested_start, requested_end, window = _requested_span(request, policy, now=now)
 
     intent_row = _record_intent(
         session,
@@ -246,18 +240,6 @@ def submit_intent(
         idempotency_key=idempotency_key,
     )
 
-    request = BookingRequest(
-        resource_slug=intent.resource_slug,
-        start=intent.start,
-        timezone=intent.timezone,
-        end=intent.end,
-    )
-
-    def free_busy() -> tuple[FreeBusySpan, ...]:
-        if calendar_registry is None:
-            return ()
-        return calendar_registry.free_busy(intent.resource_slug, *window)
-
     def judge() -> Decision:
         return decide(
             request,
@@ -266,7 +248,7 @@ def submit_intent(
             now=now,
             blackouts=repository.load_blackouts(session, known_row.id, *window),
             existing=repository.load_booked_spans(session, known_row.id, *window),
-            free_busy=free_busy(),
+            free_busy=free_busy,
         )
 
     decision = judge()
@@ -319,6 +301,54 @@ def submit_intent(
 # --------------------------------------------------------------------------------------
 # Steps
 # --------------------------------------------------------------------------------------
+
+
+def fetch_free_busy(
+    database: Database,
+    intent: BookingIntentIn,
+    *,
+    now: datetime,
+    calendar_registry: CalendarProviderRegistry,
+) -> tuple[FreeBusySpan, ...]:
+    """Ask the resource's calendar provider for busy time, before any write lock is taken.
+
+    Pass the result to :func:`submit_intent` as ``free_busy``. The window is the same one
+    the decision is checked against. The read session is closed before the provider is
+    called, so a slow or unreachable provider holds no database lock at all; a failing
+    one degrades to an empty tuple inside the registry (ADR 0009, CLAUDE.md §2).
+
+    Raises :class:`InstantOutOfRangeError`, like :func:`submit_intent`, for a request
+    whose instants are too close to the calendar's limits to be judged.
+    """
+    with database.read() as session:
+        resource_row = repository.find_resource(session, intent.resource_slug)
+        if resource_row is None:
+            return ()
+        policy = repository.load_policy(session, resource_row.id)
+    _start, _end, window = _requested_span(_domain_request(intent), policy, now=now)
+    return calendar_registry.free_busy(intent.resource_slug, *window)
+
+
+def _domain_request(intent: BookingIntentIn) -> BookingRequest:
+    return BookingRequest(
+        resource_slug=intent.resource_slug,
+        start=intent.start,
+        timezone=intent.timezone,
+        end=intent.end,
+    )
+
+
+def _requested_span(
+    request: BookingRequest, policy: AvailabilityPolicy, *, now: datetime
+) -> tuple[datetime, datetime, tuple[datetime, datetime]]:
+    """The requested start and end in UTC, and the window the decision depends on."""
+    try:
+        requested_start = to_utc(request.start)
+        requested_end = resolve_end(request, policy)
+        window = _search_window(policy, now=now, start=requested_start, end=requested_end)
+    except OverflowError as exc:
+        raise InstantOutOfRangeError from exc
+    return requested_start, requested_end, window
 
 
 def _search_window(

@@ -161,6 +161,12 @@ class SourceConfig:
     fields: dict[str, dict[str, str]] | None = None
 
 
+#: Slugs an external source may not use. ``POST /api/v1/<slug>`` would be shadowed by
+#: calon's own routes for the first two, and ``native`` is the source name the booking
+#: form and the native API record their intents under.
+_RESERVED_SOURCE_SLUGS = frozenset({"availability", "bookings", "native"})
+
+
 def _sources(path: Path, raw: dict[str, Any]) -> dict[str, SourceConfig]:
     """Parse the ``[sources.<slug>]`` block into validated per-source configs.
 
@@ -178,6 +184,12 @@ def _sources(path: Path, raw: dict[str, Any]) -> dict[str, SourceConfig]:
     for slug, entry in sources_raw.items():
         if not isinstance(entry, dict):
             raise ConfigError(f"{path}: [sources.{slug}] must be a table")
+        if slug in _RESERVED_SOURCE_SLUGS:
+            raise ConfigError(
+                f"{path}: [sources.{slug}] uses a reserved name; "
+                f"{', '.join(sorted(_RESERVED_SOURCE_SLUGS))} are taken by calon itself "
+                "(the native API routes and the native intake source). Pick another slug."
+            )
 
         allowed = frozenset(
             {"secret", "resource_slug", "timestamp_window_seconds", "enabled", "fields"}

@@ -106,6 +106,8 @@ calon takes the idempotency key from the `Idempotency-Key` header, falling back 
 adapter-supplied `source_ref`, and enforces uniqueness on `(source, idempotency_key)`.
 
 A replay **returns the stored original response** with `200` and `Idempotent-Replay: true`,
+also when two requests with the same key arrive at once and the second loses the race to
+record it,
 and logs `intake.replayed`. It does not re-evaluate the rules, and it does not create a
 second booking — including when the original request was rejected, so a retry cannot turn
 yesterday's rejection into today's acceptance because the calendar has since changed.
@@ -131,6 +133,9 @@ resource_slug = "default"
 Adding a brand-new provider means one new file under `src/calon/intake/external/` and one
 config block. Nothing in `domain/` or `services/` changes — if a new source requires
 touching those, the adapter boundary has been violated.
+
+The slugs `bookings`, `availability`, and `native` are reserved: calon's own routes and
+native intake use them, and a config that names one refuses to start.
 
 Sources are **disabled by default**. A source with no config block does not exist as far as
 calon is concerned, and its endpoint returns `404`.
@@ -167,7 +172,8 @@ submission's whole `data` object. A delivery retry re-sends the same answers and
 replayed; a different respondent picking the same time is judged on its own.
 
 The mapped `start`/`end` answers may be ISO-8601 (`2026-09-02T09:30:00+02:00`, or naive
-and read in the mapping's `timezone`) or the plain text OpenFlow's *Date & Timeslot* field
+and read in the mapping's `timezone`, or in the resource's timezone when the mapping has
+none) or the plain text OpenFlow's *Date & Timeslot* field
 submits: `2026-09-02 09:30`, optionally followed by an IANA zone
 (`2026-09-02 09:30 Europe/Berlin`, which the field adds when its slots came from calon's
 availability). A trailing zone is the zone that wall-clock time is in and takes precedence

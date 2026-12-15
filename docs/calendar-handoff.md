@@ -24,6 +24,11 @@ This is a two-layer design:
 
 Returned in the accept response as `booking.calendar`, and rendered on the result page.
 
+`ics_url` needs the operator login, because the file holds the requester's name and
+subject. The public booking form therefore does not link to it: its confirmation page
+offers the same `.ics` bytes inline, as a `data:text/calendar` download, next to the
+Google and Outlook deeplinks.
+
 ```
 ics_url: str              # "<CALON_BASE_URL>/api/v1/bookings/{id}/calendar.ics" (operator login)
 ics_filename: str         # "calon-<booking_id>.ics"
